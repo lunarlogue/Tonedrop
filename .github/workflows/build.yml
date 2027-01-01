@@ -26,6 +26,7 @@ jobs:
           cache: false
 
       - run: flutter pub get
+      - run: dart run flutter_launcher_icons
 
       - name: Create Gradle wrapper if missing
         run: |
