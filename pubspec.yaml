@@ -1,0 +1,59 @@
+name: tonedrop
+description: >-
+  Apple/iOS-styled YouTube audio extractor for Android (minSdk 24, targetSdk 34)
+  built with Cupertino widgets, ytdlp_flutter, automatic best-audio selection,
+  and custom save paths.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+  flutter: '>=3.24.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Runs real yt-dlp on-device on Android via youtubedl-android (bundles Python & FFmpeg)
+  ytdlp_flutter: ^0.1.0
+
+  # iOS-style icons matching Cupertino widgets
+  cupertino_icons: ^1.0.8
+
+  # System folder picker & custom path resolution
+  file_picker: ^13.6.3
+  path_provider: ^2.1.5
+  path: ^1.9.1
+
+  # MANAGE_EXTERNAL_STORAGE + Android 10+ scoped storage version detection
+  permission_handler: ^13.1.0
+  device_info_plus: ^13.3.0
+
+  # Local settings & download history persistence
+  shared_preferences: ^2.5.6
+
+  # Album art caching for smooth Hero transitions
+  cached_network_image: ^3.4.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.4
+
+# Run: dart run flutter_launcher_icons
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/app_icon_1024.png"
+  min_sdk_android: 24
+  adaptive_icon_background: "#FF2D55"
+  adaptive_icon_foreground: "assets/app_icon_adaptive_foreground.png"
+  remove_alpha_ios: false
+
+flutter:
+  # Cupertino-only UI: no Material design icons font required
+  uses-material-design: false
+
+  assets:
+    - assets/app_logo.png
+    - assets/app_icon_1024.png
