@@ -27,8 +27,12 @@ jobs:
 
       - run: flutter pub get
 
-      - name: Upgrade Gradle to 9.5.0
-        run: sed -i 's|^distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-all.zip|' android/gradle/wrapper/gradle-wrapper.properties
+      - name: Create Gradle wrapper if missing
+        run: |
+          mkdir -p android/gradle/wrapper
+          if [ ! -f android/gradle/wrapper/gradle-wrapper.properties ]; then
+            printf 'distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-all.zip\n' > android/gradle/wrapper/gradle-wrapper.properties
+          fi
 
       - run: flutter build apk --debug
 
