@@ -127,6 +127,7 @@ class YtDlpService {
   Future<DownloadResult> downloadBestAudio({
     required String url,
     required String outputDir,
+    String? preferredTitle,
   }) async {
     await _ensureInitialized();
     final taskId = 'tonedrop_${DateTime.now().millisecondsSinceEpoch}';
@@ -145,15 +146,22 @@ class YtDlpService {
     }
 
     try {
-      // Primary: omit format ID, bitrate, and audioFormat so yt-dlp automatically
-      // selects the best available audio source (equivalent to "bestaudio/best").
+      // Automatically selects the best available audio stream ("bestaudio/best")
+      // and converts it to a pure MP3 music file via bundled FFmpeg (-x --audio-format mp3)
+      // so Android never saves a black-screen video container (.webm/.mp4).
       final savedPath = await Ytdlp.downloadAudio(
         url: url.trim(),
         outputDir: outputDir,
         taskId: taskId,
-        onProgress: (progress) => report(progress, 'Downloading best audio...'),
+        audioFormat: 'mp3',
+        onProgress: (progress) =>
+            report(progress, 'Downloading & converting to MP3...'),
       );
-      return await _buildResult(savedPath, usedCombinedFallback: false);
+      return await _buildResult(
+        savedPath,
+        preferredTitle: preferredTitle,
+        usedCombinedFallback: false,
+      );
     } on SocketException {
       throw const AppFailure(
         kind: AppFailureKind.networkInterrupted,
@@ -167,8 +175,7 @@ class YtDlpService {
         message: 'The audio download timed out. Check your network and retry.',
       );
     } catch (_) {
-      // Fallback: if no standalone audio-only stream was available, extract audio
-      // from the best combined audio+video stream using FFmpeg on Android.
+      // Fallback: retry extracting MP3 from the best available stream via FFmpeg.
       try {
         final fallbackTaskId = '${taskId}_fallback';
         _activeTaskId = fallbackTaskId;
@@ -177,18 +184,22 @@ class YtDlpService {
             fraction: 0.05,
             bytesDownloaded: null,
             etaSeconds: null,
-            stage: 'Extracting audio from best stream...',
+            stage: 'Converting best stream to MP3...',
           ),
         );
         final fallbackPath = await Ytdlp.downloadAudio(
           url: url.trim(),
           outputDir: outputDir,
           taskId: fallbackTaskId,
-          audioFormat: 'm4a',
+          audioFormat: 'mp3',
           onProgress: (progress) =>
-              report(progress, 'Extracting best audio stream...'),
+              report(progress, 'Converting best stream to MP3...'),
         );
-        return await _buildResult(fallbackPath, usedCombinedFallback: true);
+        return await _buildResult(
+          fallbackPath,
+          preferredTitle: preferredTitle,
+          usedCombinedFallback: true,
+        );
       } on SocketException {
         throw const AppFailure(
           kind: AppFailureKind.networkInterrupted,
@@ -209,16 +220,60 @@ class YtDlpService {
     }
   }
 
+  /// Renames ytdlp_flutter's "<videoId>.mp3" output to keep the original track title.
+  Future<String> _renameToOriginalTitle(
+    String savedPath,
+    String? preferredTitle,
+    String ext,
+  ) async {
+    final rawTitle = preferredTitle?.trim() ?? '';
+    if (rawTitle.isEmpty) return savedPath;
+
+    final cleaned = rawTitle
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'[\.\s]+$'), '');
+    if (cleaned.isEmpty) return savedPath;
+
+    final baseName =
+        cleaned.length > 120 ? cleaned.substring(0, 120).trimRight() : cleaned;
+
+    try {
+      final source = File(savedPath);
+      if (!await source.exists()) return savedPath;
+
+      final dirPath = source.parent.path;
+      var candidatePath = '$dirPath/$baseName.$ext';
+      var counter = 2;
+      while (candidatePath != savedPath && await File(candidatePath).exists()) {
+        candidatePath = '$dirPath/$baseName ($counter).$ext';
+        counter++;
+      }
+
+      if (candidatePath == savedPath) return savedPath;
+      final renamed = await source.rename(candidatePath);
+      return renamed.path;
+    } catch (_) {
+      return savedPath;
+    }
+  }
+
   Future<DownloadResult> _buildResult(
     String savedPath, {
+    String? preferredTitle,
     required bool usedCombinedFallback,
   }) async {
     final ext = savedPath.contains('.')
         ? savedPath.split('.').last.toLowerCase()
-        : 'm4a';
+        : 'mp3';
+    final finalPath = await _renameToOriginalTitle(
+      savedPath,
+      preferredTitle,
+      ext,
+    );
     double sizeMb = 0.0;
     try {
-      final file = File(savedPath);
+      final file = File(finalPath);
       if (await file.exists()) {
         sizeMb = (await file.length()) / (1024 * 1024);
       }
@@ -226,7 +281,7 @@ class YtDlpService {
       sizeMb = 0.0;
     }
     return DownloadResult(
-      filePath: savedPath,
+      filePath: finalPath,
       container: ext,
       sizeMb: sizeMb,
       usedCombinedFallback: usedCombinedFallback,

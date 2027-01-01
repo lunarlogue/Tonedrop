@@ -21,9 +21,9 @@ flutter build apk --release --split-per-abi
 ```
 Output APKs appear in `build/app/outputs/flutter-apk/`. Install the `arm64-v8a` build on modern Android devices.
 
-## 4. Automatic Best Audio Selection (`ytdlp_flutter`)
-- ToneDrop calls `Ytdlp.downloadAudio(url: ..., outputDir: ..., taskId: ...)` **without** specifying a format ID or bitrate, relying on yt-dlp's default `bestaudio/best` selector to pick the highest-quality audio-only stream automatically.
-- If a video has no standalone audio-only stream available, `YtDlpService` automatically retries with FFmpeg audio extraction (`audioFormat: 'm4a'`) from the best combined stream.
+## 4. Automatic Best Audio → MP3 (`ytdlp_flutter`)
+- ToneDrop calls `Ytdlp.downloadAudio(url: ..., outputDir: ..., taskId: ..., audioFormat: 'mp3')` using yt-dlp's default `bestaudio/best` selector and bundled FFmpeg (`-x --audio-format mp3`), producing a real `.mp3` music file with no video stream.
+- Because `ytdlp_flutter` saves files as `<videoId>.mp3`, `YtDlpService` automatically renames each finished file to its original source title (e.g. `Song Title.mp3`), stripping only illegal Android filename characters and appending ` (2)`, ` (3)` if a duplicate already exists.
 - `android:extractNativeLibs="true"` and `useLegacyPackaging = true` are enabled so `youtubedl-android` executes Python and FFmpeg cleanly on Android 10–14.
 
 ## 5. Storage Permission Behavior (Android 7–14)

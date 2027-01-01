@@ -182,9 +182,10 @@ class StorageService {
     final clean = title
         .trim()
         .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '')
-        .replaceAll(RegExp(r'\s+'), '_');
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'[\.\s]+$'), '');
     final safe = clean.isEmpty ? 'tonedrop_audio' : clean;
-    final capped = safe.length > 64 ? safe.substring(0, 64) : safe;
+    final capped = safe.length > 120 ? safe.substring(0, 120).trimRight() : safe;
     return '$capped.${ext.replaceAll('.', '').toLowerCase()}';
   }
 }

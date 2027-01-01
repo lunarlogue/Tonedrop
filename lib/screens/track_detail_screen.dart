@@ -100,7 +100,7 @@ class TrackDetailScreen extends StatelessWidget {
                   subtitle: Text(savedPath),
                   trailing: CupertinoButton(
                     padding: EdgeInsets.zero,
-                    minSize: 32,
+                    minimumSize: const Size.square(32),
                     onPressed: () {
                       Clipboard.setData(ClipboardData(text: savedPath));
                     },

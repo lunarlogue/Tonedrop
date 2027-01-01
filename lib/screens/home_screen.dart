@@ -90,11 +90,12 @@ class _HomeScreenState extends State<HomeScreen> {
       final result = await widget.ytDlpService.downloadBestAudio(
         url: info.url,
         outputDir: targetDir,
+        preferredTitle: info.title,
       );
 
       final formatSummary = result.usedCombinedFallback
-          ? 'Auto extracted (${result.container.toUpperCase()})'
-          : 'Auto best audio (${result.container.toUpperCase()})';
+          ? 'MP3 · Extracted from stream'
+          : 'MP3 · Auto best audio';
 
       final track = DownloadedTrack(
         id: '${DateTime.now().millisecondsSinceEpoch}',
@@ -111,12 +112,14 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
       widget.onDownloaded(track);
+      HapticFeedback.mediumImpact();
       if (mounted) {
         setState(() {
           _savePath = targetDir;
           _progress = 1.0;
-          _stageText = 'Saved to $targetDir';
+          _stageText = 'MP3 saved to $targetDir';
         });
+        _showDownloadCompleteDialog(track);
       }
     } on AppFailure catch (failure) {
       _showFailureDialog(
@@ -128,6 +131,51 @@ class _HomeScreenState extends State<HomeScreen> {
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
+  }
+
+  void _showDownloadCompleteDialog(DownloadedTrack track) {
+    if (!mounted) return;
+    showCupertinoDialog<void>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Download Complete'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            '${track.title}\n\n'
+            'Saved as MP3 (${track.sizeMb.toStringAsFixed(1)} MB) to:\n'
+            '${track.savedPath}',
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              Navigator.of(context).push(
+                CupertinoPageRoute<void>(
+                  builder: (_) => TrackDetailScreen(
+                    heroTag: 'art-${track.videoId}',
+                    title: track.title,
+                    artist: track.artist,
+                    imageUrl: track.thumbnailUrl,
+                    formatLabel: track.formatLabel,
+                    savedPath: track.savedPath,
+                    durationLabel:
+                        '${track.durationSeconds ~/ 60}:${(track.durationSeconds % 60).toString().padLeft(2, '0')}',
+                  ),
+                ),
+              );
+            },
+            child: const Text('View Track'),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showFailureDialog(
@@ -198,7 +246,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Audio Extractor',
+                        'Save Music',
                         style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.w700,
@@ -207,7 +255,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Paste a YouTube link to save the best audio automatically.',
+                        'Paste a YouTube link to save as MP3 automatically.',
                         style: TextStyle(fontSize: 13, color: secondaryText),
                       ),
                     ],
@@ -279,7 +327,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   color: CupertinoColors.white,
                                 )
                               : const Text(
-                                  'Download Audio',
+                                  'Download MP3',
                                   style: TextStyle(
                                     fontSize: 15,
                                     fontWeight: FontWeight.w600,
@@ -321,7 +369,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         CupertinoButton(
                           padding: EdgeInsets.zero,
-                          minSize: 28,
+                          minimumSize: const Size.square(28),
                           onPressed: widget.ytDlpService.cancelActiveDownload,
                           child: const Text(
                             'Cancel',
@@ -358,7 +406,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           title: _lastTrack!.title,
                           artist: _lastTrack!.artist,
                           imageUrl: _lastTrack!.thumbnailUrl,
-                          formatLabel: 'Auto best audio',
+                          formatLabel: 'MP3 · Auto best audio',
                           savedPath: _savePath,
                           durationLabel: _lastTrack!.formattedDuration,
                         ),

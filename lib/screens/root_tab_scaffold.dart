@@ -104,7 +104,7 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
           BottomNavigationBarItem(
             icon: Icon(CupertinoIcons.arrow_down_circle),
             activeIcon: Icon(CupertinoIcons.arrow_down_circle_fill),
-            label: 'Extract',
+            label: 'Download',
           ),
           BottomNavigationBarItem(
             icon: Icon(CupertinoIcons.music_albums),
