@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:ytdlp_flutter/ytdlp_flutter.dart';
@@ -43,14 +44,35 @@ class YtDlpService {
       StreamController<DownloadProgressEvent>.broadcast();
 
   bool _initialized = false;
+  Future<void>? _initFuture;
   String? _activeTaskId;
 
   Stream<DownloadProgressEvent> get progressStream => _progressController.stream;
 
+  /// Pre-warms Python, FFmpeg, and yt-dlp updater in the background at app launch.
+  Future<void> warmUp() async {
+    try {
+      await _ensureInitialized();
+    } catch (_) {
+      // Ignore background warm-up errors (e.g. offline at launch); downloads retry.
+    }
+  }
+
   Future<void> _ensureInitialized() async {
     if (_initialized) return;
-    await Ytdlp.init();
-    _initialized = true;
+    if (_initFuture != null) {
+      await _initFuture;
+      return;
+    }
+    final pending = Ytdlp.init().then((_) {
+      _initialized = true;
+    });
+    _initFuture = pending;
+    try {
+      await pending;
+    } finally {
+      _initFuture = null;
+    }
   }
 
   String? extractVideoId(String rawUrl) {
@@ -120,14 +142,54 @@ class YtDlpService {
     }
   }
 
+  /// Fast metadata lookup via YouTube's public oEmbed endpoint (~150 ms).
+  /// Runs in parallel with downloadAudio() so yt-dlp only starts once.
+  Future<VideoAudioInfo?> fetchQuickInfo(String rawUrl) async {
+    final videoId = extractVideoId(rawUrl);
+    if (videoId == null) return null;
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final endpoint = Uri.https('www.youtube.com', '/oembed', {
+        'url': rawUrl.trim(),
+        'format': 'json',
+      });
+      final request = await client.getUrl(endpoint);
+      final response = await request.close().timeout(const Duration(seconds: 4));
+      if (response.statusCode != 200) return null;
+
+      final body = await response.transform(utf8.decoder).join();
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) return null;
+
+      final title = (decoded['title'] as String?)?.trim() ?? '';
+      final author = (decoded['author_name'] as String?)?.trim() ?? 'YouTube';
+      if (title.isEmpty) return null;
+
+      return VideoAudioInfo(
+        url: rawUrl.trim(),
+        videoId: videoId,
+        title: title,
+        artist: author.isEmpty ? 'YouTube' : author,
+        thumbnailUrl: 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg',
+        durationSeconds: 0,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   /// Automatically downloads the highest-quality audio stream using yt-dlp's
-  /// default selector ("bestaudio/best") with no manual format ID or bitrate.
-  /// If audio-only extraction fails, retries once extracting audio from the
-  /// best combined audio+video stream via bundled FFmpeg.
+  /// default selector ("bestaudio/best") with no manual format ID or bitrate,
+  /// converting to MP3 via bundled FFmpeg.
+  /// Pass [preferredTitleFuture] to fetch metadata in parallel without delaying startup.
   Future<DownloadResult> downloadBestAudio({
     required String url,
     required String outputDir,
     String? preferredTitle,
+    Future<String?>? preferredTitleFuture,
   }) async {
     await _ensureInitialized();
     final taskId = 'tonedrop_${DateTime.now().millisecondsSinceEpoch}';
@@ -157,10 +219,18 @@ class YtDlpService {
         onProgress: (progress) =>
             report(progress, 'Downloading & converting to MP3...'),
       );
+      final resolvedTitle =
+          preferredTitle ?? (preferredTitleFuture != null ? await preferredTitleFuture : null);
       return await _buildResult(
         savedPath,
-        preferredTitle: preferredTitle,
+        preferredTitle: resolvedTitle,
         usedCombinedFallback: false,
+      );
+    } on YtdlpCancelledException {
+      throw const AppFailure(
+        kind: AppFailureKind.extractionFailed,
+        title: 'Download Cancelled',
+        message: 'The MP3 download was cancelled.',
       );
     } on SocketException {
       throw const AppFailure(
@@ -195,9 +265,11 @@ class YtDlpService {
           onProgress: (progress) =>
               report(progress, 'Converting best stream to MP3...'),
         );
+        final resolvedTitle =
+            preferredTitle ?? (preferredTitleFuture != null ? await preferredTitleFuture : null);
         return await _buildResult(
           fallbackPath,
-          preferredTitle: preferredTitle,
+          preferredTitle: resolvedTitle,
           usedCombinedFallback: true,
         );
       } on SocketException {
@@ -300,3 +372,4 @@ class YtDlpService {
     _progressController.close();
   }
 }
+
