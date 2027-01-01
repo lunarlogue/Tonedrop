@@ -131,7 +131,6 @@ class StorageService {
   Future<String?> pickFolderWithSystemPicker() async {
     final selected = await FilePicker.platform.getDirectoryPath(
       dialogTitle: 'Choose ToneDrop Save Folder',
-      lockParentWindow: false,
     );
     if (selected == null || selected.trim().isEmpty) return null;
     await saveCustomPath(selected);
