@@ -107,3 +107,6 @@ class DownloadedTrack {
     );
   }
 }
+
+/// Alias matching LibraryService naming.
+typedef AudioItem = DownloadedTrack;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
@@ -5,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/audio_item.dart';
 import '../services/download_history_service.dart';
+import '../services/library_service.dart';
 import '../services/storage_service.dart';
 import '../services/yt_dlp_service.dart';
 import 'home_screen.dart';
@@ -17,6 +19,7 @@ class RootTabScaffold extends StatefulWidget {
     required this.prefs,
     required this.storageService,
     required this.historyService,
+    required this.libraryService,
     required this.ytDlpService,
     required this.brightnessOverride,
     required this.onBrightnessChanged,
@@ -25,6 +28,7 @@ class RootTabScaffold extends StatefulWidget {
   final SharedPreferences prefs;
   final StorageService storageService;
   final DownloadHistoryService historyService;
+  final LibraryService libraryService;
   final YtDlpService ytDlpService;
   final Brightness? brightnessOverride;
   final ValueChanged<Brightness?> onBrightnessChanged;
@@ -35,13 +39,30 @@ class RootTabScaffold extends StatefulWidget {
 
 class _RootTabScaffoldState extends State<RootTabScaffold> {
   static const _disclaimerSeenKey = 'tonedrop_disclaimer_accepted_v1';
-  late List<DownloadedTrack> _library;
+  List<DownloadedTrack> _library = const [];
 
   @override
   void initState() {
     super.initState();
-    _library = widget.historyService.loadAll();
+    // Pre-warm yt-dlp regardless of which tab mounts first (deduplicated).
+    unawaited(widget.ytDlpService.warmUp());
+    _loadPersistedLibrary();
     WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowDisclaimer());
+  }
+
+  Future<void> _loadPersistedLibrary() async {
+    var items = await widget.libraryService.loadAll();
+    if (items.isEmpty) {
+      final legacy = widget.historyService.loadAll();
+      if (legacy.isNotEmpty) {
+        for (final track in legacy.reversed) {
+          items = await widget.libraryService.add(track);
+        }
+      }
+    }
+    if (mounted) {
+      setState(() => _library = items);
+    }
   }
 
   void _maybeShowDisclaimer() {
@@ -75,12 +96,12 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
   }
 
   Future<void> _handleTrackDownloaded(DownloadedTrack track) async {
-    final updated = await widget.historyService.add(track);
+    final updated = await widget.libraryService.add(track);
     if (mounted) setState(() => _library = updated);
   }
 
   Future<void> _handleDeleteTrack(String id) async {
-    final updated = await widget.historyService.removeById(id);
+    final updated = await widget.libraryService.removeById(id);
     if (mounted) setState(() => _library = updated);
   }
 
@@ -125,6 +146,7 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
             child = HomeScreen(
               ytDlpService: widget.ytDlpService,
               storageService: widget.storageService,
+              libraryService: widget.libraryService,
               onDownloaded: _handleTrackDownloaded,
             );
             break;
@@ -140,6 +162,7 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
               brightnessOverride: widget.brightnessOverride,
               onBrightnessChanged: widget.onBrightnessChanged,
               onClearHistory: () async {
+                await widget.libraryService.clearAll();
                 await widget.historyService.clearAll();
                 if (mounted) setState(() => _library = const []);
               },

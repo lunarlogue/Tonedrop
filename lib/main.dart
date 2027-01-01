@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screens/root_tab_scaffold.dart';
 import 'services/download_history_service.dart';
+import 'services/library_service.dart';
 import 'services/storage_service.dart';
 import 'services/yt_dlp_service.dart';
 import 'theme/ios_theme.dart';
@@ -17,6 +18,7 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   final storageService = StorageService(prefs);
   final historyService = DownloadHistoryService(prefs);
+  final libraryService = LibraryService();
   final ytDlpService = YtDlpService();
 
   runApp(
@@ -24,6 +26,7 @@ Future<void> main() async {
       prefs: prefs,
       storageService: storageService,
       historyService: historyService,
+      libraryService: libraryService,
       ytDlpService: ytDlpService,
     ),
   );
@@ -35,12 +38,14 @@ class ToneDropApp extends StatefulWidget {
     required this.prefs,
     required this.storageService,
     required this.historyService,
+    required this.libraryService,
     required this.ytDlpService,
   });
 
   final SharedPreferences prefs;
   final StorageService storageService;
   final DownloadHistoryService historyService;
+  final LibraryService libraryService;
   final YtDlpService ytDlpService;
 
   @override
@@ -114,6 +119,7 @@ class _ToneDropAppState extends State<ToneDropApp> with WidgetsBindingObserver {
         prefs: widget.prefs,
         storageService: widget.storageService,
         historyService: widget.historyService,
+        libraryService: widget.libraryService,
         ytDlpService: widget.ytDlpService,
         brightnessOverride: _overrideBrightness,
         onBrightnessChanged: _setBrightnessOverride,

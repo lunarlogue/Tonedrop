@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/audio_item.dart';
+import '../services/library_service.dart';
 import '../services/storage_service.dart';
 import '../services/yt_dlp_service.dart';
 import '../theme/ios_theme.dart';
@@ -17,11 +18,13 @@ class HomeScreen extends StatefulWidget {
     super.key,
     required this.ytDlpService,
     required this.storageService,
+    required this.libraryService,
     required this.onDownloaded,
   });
 
   final YtDlpService ytDlpService;
   final StorageService storageService;
+  final LibraryService libraryService;
   final ValueChanged<DownloadedTrack> onDownloaded;
 
   @override
@@ -31,6 +34,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _urlController = TextEditingController();
   StreamSubscription<DownloadProgressEvent>? _progressSub;
+  Timer? _prefetchTimer;
+  String? _lastPrefetchedVideoId;
 
   VideoAudioInfo? _lastTrack;
   bool _isBusy = false;
@@ -42,6 +47,9 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _savePath = widget.storageService.getSavedPath();
+    // Pre-warm Python/FFmpeg/yt-dlp in background so first download starts fast.
+    unawaited(widget.ytDlpService.warmUp());
+    _urlController.addListener(_onUrlChanged);
     _progressSub = widget.ytDlpService.progressStream.listen((event) {
       if (!mounted) return;
       setState(() {
@@ -53,9 +61,34 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _prefetchTimer?.cancel();
+    _urlController.removeListener(_onUrlChanged);
     _progressSub?.cancel();
     _urlController.dispose();
     super.dispose();
+  }
+
+  void _onUrlChanged() {
+    final url = _urlController.text.trim();
+    final videoId = widget.ytDlpService.extractVideoId(url);
+    _prefetchTimer?.cancel();
+    if (videoId == null) {
+      _lastPrefetchedVideoId = null;
+      return;
+    }
+    if (videoId == _lastPrefetchedVideoId) return;
+
+    _prefetchTimer = Timer(const Duration(milliseconds: 500), () async {
+      final quick = await widget.ytDlpService.fetchQuickInfo(url);
+      if (!mounted || quick == null) return;
+      final currentId =
+          widget.ytDlpService.extractVideoId(_urlController.text.trim());
+      if (currentId != videoId) return;
+      setState(() {
+        _lastTrack = quick;
+        _lastPrefetchedVideoId = videoId;
+      });
+    });
   }
 
   Future<void> _pasteFromClipboard() async {
@@ -65,39 +98,77 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// One-tap workflow: paste link -> tap Download Audio -> done.
-  /// Automatically fetches metadata and downloads the best available audio source
-  /// using ytdlp_flutter's default "bestaudio/best" selector.
+  /// One-tap workflow: validate link -> start MP3 download immediately -> reuse
+  /// pre-fetched oEmbed metadata or fetch in parallel so yt-dlp only spawns once.
   Future<void> _downloadBestAudio() async {
     FocusScope.of(context).unfocus();
     final url = _urlController.text.trim();
+    final videoId = widget.ytDlpService.extractVideoId(url);
 
+    if (videoId == null) {
+      _showFailureDialog(
+        const AppFailure(
+          kind: AppFailureKind.invalidUrl,
+          title: 'Unsupported Link',
+          message: 'Paste a valid youtube.com, music.youtube.com, or youtu.be link.',
+        ),
+        onRetry: _downloadBestAudio,
+      );
+      return;
+    }
+
+    final queued = widget.ytDlpService.isBusy;
     setState(() {
       _isBusy = true;
-      _progress = 0.04;
-      _stageText = 'Preparing best audio stream...';
+      _progress = 0.05;
+      _stageText = queued ? 'Queued...' : 'Starting yt-dlp...';
     });
 
     try {
-      final info = await widget.ytDlpService.fetchAudioInfo(url);
-      if (!mounted) return;
-      setState(() => _lastTrack = info);
+      // Reuse prefetched metadata when available to avoid duplicate network calls.
+      final cached = _lastTrack?.videoId == videoId ? _lastTrack : null;
+      final Future<VideoAudioInfo?> quickInfoFuture = cached != null
+          ? Future.value(cached)
+          : widget.ytDlpService.fetchQuickInfo(url);
+
+      if (cached == null) {
+        unawaited(
+          quickInfoFuture.then((quick) {
+            if (quick != null && mounted) {
+              setState(() {
+                _lastTrack = quick;
+                _lastPrefetchedVideoId = quick.videoId;
+              });
+            }
+          }),
+        );
+      }
 
       final targetDir = await widget.storageService.resolveWritableDirectory(
         allowScopedFallback: true,
       );
 
       final result = await widget.ytDlpService.downloadBestAudio(
-        url: info.url,
+        url: url,
         outputDir: targetDir,
-        preferredTitle: info.title,
+        preferredTitleFuture: quickInfoFuture.then((i) => i?.title),
       );
+
+      final info = await quickInfoFuture ??
+          VideoAudioInfo(
+            url: url,
+            videoId: videoId,
+            title: 'YouTube Audio ($videoId)',
+            artist: 'YouTube',
+            thumbnailUrl: 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg',
+            durationSeconds: 0,
+          );
 
       final formatSummary = result.usedCombinedFallback
           ? 'MP3 · Extracted from stream'
           : 'MP3 · Auto best audio';
 
-      final track = DownloadedTrack(
+      final item = AudioItem(
         id: '${DateTime.now().millisecondsSinceEpoch}',
         videoId: info.videoId,
         title: info.title,
@@ -111,25 +182,36 @@ class _HomeScreenState extends State<HomeScreen> {
         downloadedAtIso: DateTime.now().toIso8601String(),
       );
 
-      widget.onDownloaded(track);
+      await widget.libraryService.add(item);
+      widget.onDownloaded(item);
       HapticFeedback.mediumImpact();
       if (mounted) {
         setState(() {
+          _lastTrack = info;
           _savePath = targetDir;
           _progress = 1.0;
           _stageText = 'MP3 saved to $targetDir';
         });
-        _showDownloadCompleteDialog(track);
+        _showDownloadCompleteDialog(item);
       }
     } on AppFailure catch (failure) {
-      _showFailureDialog(
-        failure,
-        onRetry: _downloadBestAudio,
-        showOpenSettings:
-            failure.kind == AppFailureKind.storagePermissionDenied,
-      );
+      if (failure.kind != AppFailureKind.cancelled) {
+        _showFailureDialog(
+          failure,
+          onRetry: _downloadBestAudio,
+          showOpenSettings:
+              failure.kind == AppFailureKind.storagePermissionDenied,
+        );
+      } else if (mounted) {
+        setState(() {
+          _progress = 0.0;
+          _stageText = 'Download cancelled.';
+        });
+      }
     } finally {
-      if (mounted) setState(() => _isBusy = false);
+      if (mounted) {
+        setState(() => _isBusy = widget.ytDlpService.isBusy);
+      }
     }
   }
 
@@ -321,8 +403,10 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: CupertinoButton.filled(
                           padding: const EdgeInsets.symmetric(vertical: 11),
                           borderRadius: BorderRadius.circular(10),
-                          onPressed: _isBusy ? null : _downloadBestAudio,
-                          child: _isBusy
+                          onPressed: (_isBusy || widget.ytDlpService.isBusy)
+                              ? null
+                              : _downloadBestAudio,
+                          child: (_isBusy || widget.ytDlpService.isBusy)
                               ? const CupertinoActivityIndicator(
                                   color: CupertinoColors.white,
                                 )

@@ -34,20 +34,64 @@ class DownloadResult {
   final bool usedCombinedFallback;
 }
 
+class _QueuedDownloadTask {
+  _QueuedDownloadTask({
+    required this.url,
+    required this.outputDir,
+    this.preferredTitle,
+    this.preferredTitleFuture,
+    required this.completer,
+  });
+
+  final String url;
+  final String outputDir;
+  final String? preferredTitle;
+  final Future<String?>? preferredTitleFuture;
+  final Completer<DownloadResult> completer;
+}
+
 class YtDlpService {
   YtDlpService();
 
   /// Logical selector equivalent used by ytdlp_flutter's default audio call.
   static const String defaultSelector = 'bestaudio/best';
 
+  /// Hard timeout for the primary ytdlp_flutter download call.
+  static const Duration primaryDownloadTimeout = Duration(seconds: 90);
+
+  // NOTE: ytdlp_flutter 0.1.0 only exposes (url, outputDir, taskId, format,
+  // audioFormat, onProgress) in Dart and hardcodes --no-playlist, -f, -x,
+  // and --audio-format inside YtdlpFlutterPlugin.kt.
+  // TODO(plugin-fork): If you vendor/fork ytdlp_flutter's Android plugin,
+  // add these options inside YtdlpFlutterPlugin.kt for faster extraction/encoding:
+  //   addOption("--extractor-args", "youtube:player_client=android,web_safari")
+  //   addOption("--concurrent-fragments", "4")
+  //   addOption("--no-warnings")
+  //   addOption("--audio-quality", "128K") // or "5" for faster VBR MP3 encode
+  //   addOption("--postprocessor-args", "ffmpeg:-vn -preset veryfast -threads 4")
+
   final StreamController<DownloadProgressEvent> _progressController =
       StreamController<DownloadProgressEvent>.broadcast();
 
+  final List<_QueuedDownloadTask> _queue = <_QueuedDownloadTask>[];
+
   bool _initialized = false;
   Future<void>? _initFuture;
+  bool _isDownloading = false;
+  bool _cancelRequested = false;
   String? _activeTaskId;
+  String? _activeOutputDir;
+  String? _activeVideoId;
+  Timer? _progressTicker;
+  double _currentFraction = 0.0;
+  int? _lastTotalBytes;
+  int? _lastEtaSeconds;
+  String _currentStage = '';
 
   Stream<DownloadProgressEvent> get progressStream => _progressController.stream;
+
+  /// True when a download is currently running or queued.
+  bool get isBusy => _isDownloading || _queue.isNotEmpty;
 
   /// Pre-warms Python, FFmpeg, and yt-dlp updater in the background at app launch.
   Future<void> warmUp() async {
@@ -181,104 +225,277 @@ class YtDlpService {
     }
   }
 
-  /// Automatically downloads the highest-quality audio stream using yt-dlp's
-  /// default selector ("bestaudio/best") with no manual format ID or bitrate,
-  /// converting to MP3 via bundled FFmpeg.
-  /// Pass [preferredTitleFuture] to fetch metadata in parallel without delaying startup.
+  /// Enqueues a download request sequentially so concurrent yt-dlp invocations
+  /// never collide or crash on Android.
   Future<DownloadResult> downloadBestAudio({
     required String url,
     required String outputDir,
     String? preferredTitle,
     Future<String?>? preferredTitleFuture,
-  }) async {
-    await _ensureInitialized();
-    final taskId = 'tonedrop_${DateTime.now().millisecondsSinceEpoch}';
-    _activeTaskId = taskId;
+  }) {
+    final completer = Completer<DownloadResult>();
+    final task = _QueuedDownloadTask(
+      url: url,
+      outputDir: outputDir,
+      preferredTitle: preferredTitle,
+      preferredTitleFuture: preferredTitleFuture,
+      completer: completer,
+    );
 
-    void report(dynamic progress, String stage) {
-      final fraction = (progress.fraction as num?)?.toDouble() ?? 0.0;
+    if (_isDownloading) {
+      _queue.add(task);
+      _emitProgress(
+        fraction: _currentFraction,
+        stage: 'Queued...',
+      );
+    } else {
+      _isDownloading = true;
+      unawaited(_runQueuedTask(task));
+    }
+
+    return completer.future;
+  }
+
+  Future<void> _runQueuedTask(_QueuedDownloadTask task) async {
+    try {
+      final result = await _executeDownload(
+        url: task.url,
+        outputDir: task.outputDir,
+        preferredTitle: task.preferredTitle,
+        preferredTitleFuture: task.preferredTitleFuture,
+      );
+      if (!task.completer.isCompleted) {
+        task.completer.complete(result);
+      }
+    } catch (err, stack) {
+      if (!task.completer.isCompleted) {
+        task.completer.completeError(err, stack);
+      }
+    } finally {
+      if (_queue.isNotEmpty) {
+        final next = _queue.removeAt(0);
+        unawaited(_runQueuedTask(next));
+      } else {
+        _isDownloading = false;
+      }
+    }
+  }
+
+  void _emitProgress({
+    required double fraction,
+    required String stage,
+    int? bytesDownloaded,
+    int? etaSeconds,
+  }) {
+    _currentFraction = fraction.clamp(0.0, 1.0);
+    _currentStage = stage;
+    if (bytesDownloaded != null) _lastTotalBytes = bytesDownloaded;
+    if (etaSeconds != null) _lastEtaSeconds = etaSeconds;
+
+    if (!_progressController.isClosed) {
       _progressController.add(
         DownloadProgressEvent(
-          fraction: fraction.clamp(0.0, 1.0),
-          bytesDownloaded: (progress.totalBytes as num?)?.toInt(),
-          etaSeconds: (progress.etaSeconds as num?)?.toInt(),
-          stage: stage,
+          fraction: _currentFraction,
+          bytesDownloaded: _lastTotalBytes,
+          etaSeconds: _lastEtaSeconds,
+          stage: _currentStage,
         ),
+      );
+    }
+  }
+
+  String _stageForFraction(double fraction) {
+    if (fraction < 0.14) return 'Starting yt-dlp...';
+    if (fraction < 0.30) return 'Extracting audio URL...';
+    if (fraction < 0.78) return 'Downloading stream...';
+    return 'Converting to MP3...';
+  }
+
+  void _startProgressTicker({double startFraction = 0.05}) {
+    _stopProgressTicker();
+    if (_currentFraction < startFraction) {
+      _currentFraction = startFraction;
+    }
+    _emitProgress(
+      fraction: _currentFraction,
+      stage: _stageForFraction(_currentFraction),
+    );
+    _progressTicker = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!_isDownloading) {
+        _stopProgressTicker();
+        return;
+      }
+      if (_currentFraction < 0.90) {
+        final remaining = 0.90 - _currentFraction;
+        final step = (remaining * 0.08).clamp(0.008, 0.03);
+        final next = (_currentFraction + step).clamp(0.05, 0.90);
+        _emitProgress(
+          fraction: next,
+          stage: _stageForFraction(next),
+        );
+      }
+    });
+  }
+
+  void _stopProgressTicker() {
+    _progressTicker?.cancel();
+    _progressTicker = null;
+  }
+
+  Future<DownloadResult> _executeDownload({
+    required String url,
+    required String outputDir,
+    String? preferredTitle,
+    Future<String?>? preferredTitleFuture,
+  }) async {
+    final trimmedUrl = url.trim();
+    final videoId = extractVideoId(trimmedUrl);
+    final taskId = 'tonedrop_${DateTime.now().millisecondsSinceEpoch}';
+
+    _cancelRequested = false;
+    _activeTaskId = taskId;
+    _activeOutputDir = outputDir;
+    _activeVideoId = videoId;
+    _currentFraction = 0.05;
+    _lastTotalBytes = null;
+    _lastEtaSeconds = null;
+
+    _startProgressTicker(startFraction: 0.05);
+
+    void onPluginProgress(dynamic progress) {
+      final rawFraction = (progress.fraction as num?)?.toDouble();
+      final nextFraction = rawFraction != null && rawFraction > _currentFraction
+          ? rawFraction.clamp(0.05, 0.94)
+          : _currentFraction;
+      _emitProgress(
+        fraction: nextFraction,
+        bytesDownloaded: (progress.totalBytes as num?)?.toInt(),
+        etaSeconds: (progress.etaSeconds as num?)?.toInt(),
+        stage: _stageForFraction(nextFraction),
       );
     }
 
     try {
-      // Automatically selects the best available audio stream ("bestaudio/best")
-      // and converts it to a pure MP3 music file via bundled FFmpeg (-x --audio-format mp3)
-      // so Android never saves a black-screen video container (.webm/.mp4).
+      await _ensureInitialized();
+      if (_cancelRequested) {
+        throw const AppFailure(
+          kind: AppFailureKind.cancelled,
+          title: 'Download Cancelled',
+          message: 'The MP3 download was cancelled.',
+        );
+      }
+
+      // Primary download: hard 90s timeout. On timeout cancel & fail immediately
+      // without silently retrying the fallback.
       final savedPath = await Ytdlp.downloadAudio(
-        url: url.trim(),
+        url: trimmedUrl,
         outputDir: outputDir,
         taskId: taskId,
         audioFormat: 'mp3',
-        onProgress: (progress) =>
-            report(progress, 'Downloading & converting to MP3...'),
-      );
-      final resolvedTitle =
-          preferredTitle ?? (preferredTitleFuture != null ? await preferredTitleFuture : null);
-      return await _buildResult(
+        onProgress: onPluginProgress,
+      ).timeout(primaryDownloadTimeout);
+
+      _stopProgressTicker();
+      _emitProgress(fraction: 0.96, stage: 'Converting to MP3...');
+
+      final resolvedTitle = preferredTitle ??
+          (preferredTitleFuture != null ? await preferredTitleFuture : null);
+      final result = await _buildResult(
         savedPath,
         preferredTitle: resolvedTitle,
         usedCombinedFallback: false,
       );
-    } on YtdlpCancelledException {
+      _emitProgress(fraction: 1.0, stage: 'Download complete');
+      return result;
+    } on TimeoutException {
+      _stopProgressTicker();
+      try {
+        await Ytdlp.cancel(taskId);
+      } catch (_) {}
+      await _cleanupPartialFiles(outputDir, videoId);
       throw const AppFailure(
-        kind: AppFailureKind.extractionFailed,
+        kind: AppFailureKind.networkInterrupted,
+        title: 'Download Timed Out',
+        message:
+            'The download took longer than 90 seconds and was cancelled. '
+            'Check your connection and try again.',
+      );
+    } on YtdlpCancelledException {
+      _stopProgressTicker();
+      await _cleanupPartialFiles(outputDir, videoId);
+      throw const AppFailure(
+        kind: AppFailureKind.cancelled,
         title: 'Download Cancelled',
         message: 'The MP3 download was cancelled.',
       );
+    } on AppFailure {
+      _stopProgressTicker();
+      await _cleanupPartialFiles(outputDir, videoId);
+      rethrow;
     } on SocketException {
+      _stopProgressTicker();
+      await _cleanupPartialFiles(outputDir, videoId);
       throw const AppFailure(
         kind: AppFailureKind.networkInterrupted,
         title: 'Download Interrupted',
         message: 'Your network dropped while downloading audio. Tap Retry.',
       );
-    } on TimeoutException {
-      throw const AppFailure(
-        kind: AppFailureKind.networkInterrupted,
-        title: 'Connection Timed Out',
-        message: 'The audio download timed out. Check your network and retry.',
-      );
     } catch (_) {
-      // Fallback: retry extracting MP3 from the best available stream via FFmpeg.
+      if (_cancelRequested) {
+        _stopProgressTicker();
+        await _cleanupPartialFiles(outputDir, videoId);
+        throw const AppFailure(
+          kind: AppFailureKind.cancelled,
+          title: 'Download Cancelled',
+          message: 'The MP3 download was cancelled.',
+        );
+      }
+
+      // Fallback only for non-timeout extraction failures.
       try {
         final fallbackTaskId = '${taskId}_fallback';
         _activeTaskId = fallbackTaskId;
-        _progressController.add(
-          const DownloadProgressEvent(
-            fraction: 0.05,
-            bytesDownloaded: null,
-            etaSeconds: null,
-            stage: 'Converting best stream to MP3...',
-          ),
-        );
+        _startProgressTicker(startFraction: 0.15);
+
         final fallbackPath = await Ytdlp.downloadAudio(
-          url: url.trim(),
+          url: trimmedUrl,
           outputDir: outputDir,
           taskId: fallbackTaskId,
           audioFormat: 'mp3',
-          onProgress: (progress) =>
-              report(progress, 'Converting best stream to MP3...'),
+          onProgress: onPluginProgress,
         );
-        final resolvedTitle =
-            preferredTitle ?? (preferredTitleFuture != null ? await preferredTitleFuture : null);
-        return await _buildResult(
+
+        _stopProgressTicker();
+        _emitProgress(fraction: 0.96, stage: 'Converting to MP3...');
+
+        final resolvedTitle = preferredTitle ??
+            (preferredTitleFuture != null ? await preferredTitleFuture : null);
+        final result = await _buildResult(
           fallbackPath,
           preferredTitle: resolvedTitle,
           usedCombinedFallback: true,
         );
+        _emitProgress(fraction: 1.0, stage: 'Download complete');
+        return result;
+      } on YtdlpCancelledException {
+        _stopProgressTicker();
+        await _cleanupPartialFiles(outputDir, videoId);
+        throw const AppFailure(
+          kind: AppFailureKind.cancelled,
+          title: 'Download Cancelled',
+          message: 'The MP3 download was cancelled.',
+        );
       } on SocketException {
+        _stopProgressTicker();
+        await _cleanupPartialFiles(outputDir, videoId);
         throw const AppFailure(
           kind: AppFailureKind.networkInterrupted,
           title: 'Download Interrupted',
           message: 'Your network dropped during download. Tap Retry.',
         );
       } catch (fallbackError) {
+        _stopProgressTicker();
+        await _cleanupPartialFiles(outputDir, videoId);
         throw AppFailure(
           kind: AppFailureKind.extractionFailed,
           title: 'Extraction Failed',
@@ -288,7 +505,32 @@ class YtDlpService {
         );
       }
     } finally {
+      _stopProgressTicker();
       _activeTaskId = null;
+      _activeOutputDir = null;
+      _activeVideoId = null;
+    }
+  }
+
+  /// Best-effort cleanup of partial output files left behind on cancel/failure/timeout.
+  Future<void> _cleanupPartialFiles(String outputDir, String? videoId) async {
+    if (videoId == null || videoId.trim().isEmpty) return;
+    try {
+      final dir = Directory(outputDir);
+      if (!await dir.exists()) return;
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.path.split(RegExp(r'[/\\]')).last;
+        if (name.contains(videoId)) {
+          try {
+            await entity.delete();
+          } catch (_) {
+            // Ignore individual file delete errors.
+          }
+        }
+      }
+    } catch (_) {
+      // Best-effort cleanup only.
     }
   }
 
@@ -361,15 +603,37 @@ class YtDlpService {
   }
 
   Future<void> cancelActiveDownload() async {
+    _cancelRequested = true;
+    _stopProgressTicker();
     final id = _activeTaskId;
+    final dir = _activeOutputDir;
+    final videoId = _activeVideoId;
     if (id != null) {
-      await Ytdlp.cancel(id);
+      try {
+        await Ytdlp.cancel(id);
+      } catch (_) {}
       _activeTaskId = null;
     }
+    if (dir != null) {
+      await _cleanupPartialFiles(dir, videoId);
+    }
+    _emitProgress(fraction: 0.0, stage: 'Download cancelled.');
   }
 
   void dispose() {
+    _stopProgressTicker();
+    for (final task in _queue) {
+      if (!task.completer.isCompleted) {
+        task.completer.completeError(
+          const AppFailure(
+            kind: AppFailureKind.cancelled,
+            title: 'Download Cancelled',
+            message: 'The app closed before the queued download started.',
+          ),
+        );
+      }
+    }
+    _queue.clear();
     _progressController.close();
   }
 }
-
