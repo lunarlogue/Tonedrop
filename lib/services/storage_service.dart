@@ -129,7 +129,7 @@ class StorageService {
 
   /// Opens the native Android system folder picker (SAF / DocumentTree).
   Future<String?> pickFolderWithSystemPicker() async {
-    final selected = await FilePicker.platform.getDirectoryPath(
+    final selected = await FilePicker.getDirectoryPath(
       dialogTitle: 'Choose ToneDrop Save Folder',
     );
     if (selected == null || selected.trim().isEmpty) return null;
