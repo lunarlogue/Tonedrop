@@ -19,13 +19,13 @@ class HomeScreen extends StatefulWidget {
     required this.ytDlpService,
     required this.storageService,
     required this.libraryService,
-    required this.onDownloaded,
+    this.onDownloaded,
   });
 
   final YtDlpService ytDlpService;
   final StorageService storageService;
   final LibraryService libraryService;
-  final ValueChanged<DownloadedTrack> onDownloaded;
+  final ValueChanged<DownloadedTrack>? onDownloaded;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -183,7 +183,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
       await widget.libraryService.add(item);
-      widget.onDownloaded(item);
+      widget.onDownloaded?.call(item);
       HapticFeedback.mediumImpact();
       if (mounted) {
         setState(() {

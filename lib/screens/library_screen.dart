@@ -9,23 +9,28 @@ class LibraryScreen extends StatelessWidget {
     super.key,
     required this.tracks,
     required this.onDelete,
-    required this.onRefresh,
+    this.onRefresh,
   });
 
   final List<DownloadedTrack> tracks;
   final ValueChanged<String> onDelete;
-  final Future<void> Function() onRefresh;
+  final Future<void> Function()? onRefresh;
 
   @override
   Widget build(BuildContext context) {
     return CupertinoPageScaffold(
       child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
         slivers: [
-          CupertinoSliverRefreshControl(onRefresh: onRefresh),
           const CupertinoSliverNavigationBar(
             largeTitle: Text('Library'),
           ),
+          if (onRefresh != null)
+            CupertinoSliverRefreshControl(
+              onRefresh: onRefresh,
+            ),
           if (tracks.isEmpty)
             const SliverFillRemaining(
               hasScrollBody: false,
@@ -63,52 +68,55 @@ class LibraryScreen extends StatelessWidget {
               ),
             )
           else
-            SliverToBoxAdapter(
-              child: CupertinoListSection.insetGrouped(
-                children: tracks
-                    .map(
-                      (track) => CupertinoListTile(
-                        leadingSize: 48,
-                        leading: AlbumArtHero(
-                          tag: 'lib-${track.id}',
-                          imageUrl: track.thumbnailUrl,
-                          size: 48,
-                          radius: 10,
-                        ),
-                        title: Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          '${track.artist} · ${track.formatLabel}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: const CupertinoListTileChevron(),
-                        onTap: () {
-                          Navigator.of(context).push(
-                            CupertinoPageRoute<void>(
-                              builder: (_) => TrackDetailScreen(
-                                heroTag: 'lib-${track.id}',
-                                title: track.title,
-                                artist: track.artist,
-                                imageUrl: track.thumbnailUrl,
-                                formatLabel: track.formatLabel,
-                                savedPath: track.savedPath,
-                                durationLabel:
-                                    '${track.durationSeconds ~/ 60}:${(track.durationSeconds % 60).toString().padLeft(2, '0')}',
-                                onDelete: () {
-                                  onDelete(track.id);
-                                  Navigator.of(context).pop();
-                                },
+            SliverPadding(
+              padding: const EdgeInsets.only(bottom: 96),
+              sliver: SliverToBoxAdapter(
+                child: CupertinoListSection.insetGrouped(
+                  children: tracks
+                      .map(
+                        (track) => CupertinoListTile(
+                          leadingSize: 48,
+                          leading: AlbumArtHero(
+                            tag: 'lib-${track.id}',
+                            imageUrl: track.thumbnailUrl,
+                            size: 48,
+                            radius: 10,
+                          ),
+                          title: Text(
+                            track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '${track.artist} · ${track.formatLabel}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: const CupertinoListTileChevron(),
+                          onTap: () {
+                            Navigator.of(context).push(
+                              CupertinoPageRoute<void>(
+                                builder: (_) => TrackDetailScreen(
+                                  heroTag: 'lib-${track.id}',
+                                  title: track.title,
+                                  artist: track.artist,
+                                  imageUrl: track.thumbnailUrl,
+                                  formatLabel: track.formatLabel,
+                                  savedPath: track.savedPath,
+                                  durationLabel:
+                                      '${track.durationSeconds ~/ 60}:${(track.durationSeconds % 60).toString().padLeft(2, '0')}',
+                                  onDelete: () {
+                                    onDelete(track.id);
+                                    Navigator.of(context).pop();
+                                  },
+                                ),
                               ),
-                            ),
-                          );
-                        },
-                      ),
-                    )
-                    .toList(),
+                            );
+                          },
+                        ),
+                      )
+                      .toList(),
+                ),
               ),
             ),
         ],

@@ -57,7 +57,7 @@ class YtDlpService {
   static const String defaultSelector = 'bestaudio/best';
 
   /// Hard timeout for the primary ytdlp_flutter download call.
-  static const Duration primaryDownloadTimeout = Duration(seconds: 240);
+  static const Duration primaryDownloadTimeout = Duration(seconds: 90);
 
   // NOTE: ytdlp_flutter 0.1.0 only exposes (url, outputDir, taskId, format,
   // audioFormat, onProgress) in Dart and hardcodes --no-playlist, -f, -x,
@@ -272,7 +272,6 @@ class YtDlpService {
         task.completer.completeError(err, stack);
       }
     } finally {
-      _stopProgressTicker();
       if (_queue.isNotEmpty) {
         final next = _queue.removeAt(0);
         unawaited(_runQueuedTask(next));
@@ -309,7 +308,7 @@ class YtDlpService {
     if (fraction < 0.14) return 'Starting yt-dlp...';
     if (fraction < 0.30) return 'Extracting audio URL...';
     if (fraction < 0.78) return 'Downloading stream...';
-    return 'Downloading & converting to MP3...';
+    return 'Converting to MP3...';
   }
 
   void _startProgressTicker({double startFraction = 0.05}) {
@@ -397,7 +396,7 @@ class YtDlpService {
       ).timeout(primaryDownloadTimeout);
 
       _stopProgressTicker();
-      _emitProgress(fraction: 0.98, stage: 'Finalizing file...');
+      _emitProgress(fraction: 0.96, stage: 'Converting to MP3...');
 
       final resolvedTitle = preferredTitle ??
           (preferredTitleFuture != null ? await preferredTitleFuture : null);
@@ -418,7 +417,7 @@ class YtDlpService {
         kind: AppFailureKind.networkInterrupted,
         title: 'Download Timed Out',
         message:
-            'The download took longer than 4 minutes and was cancelled. '
+            'The download took longer than 90 seconds and was cancelled. '
             'Check your connection and try again.',
       );
     } on YtdlpCancelledException {
@@ -467,7 +466,7 @@ class YtDlpService {
         );
 
         _stopProgressTicker();
-        _emitProgress(fraction: 0.98, stage: 'Finalizing file...');
+        _emitProgress(fraction: 0.96, stage: 'Converting to MP3...');
 
         final resolvedTitle = preferredTitle ??
             (preferredTitleFuture != null ? await preferredTitleFuture : null);

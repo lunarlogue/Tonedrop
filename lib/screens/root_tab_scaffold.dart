@@ -44,24 +44,23 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
   @override
   void initState() {
     super.initState();
+    _library = widget.libraryService.items;
     // Pre-warm yt-dlp regardless of which tab mounts first (deduplicated).
     unawaited(widget.ytDlpService.warmUp());
-    _loadPersistedLibrary();
+    widget.libraryService.addListener(_onLibraryChanged);
+    unawaited(widget.libraryService.load());
     WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowDisclaimer());
   }
 
-  Future<void> _loadPersistedLibrary() async {
-    var items = await widget.libraryService.loadAll();
-    if (items.isEmpty) {
-      final legacy = widget.historyService.loadAll();
-      if (legacy.isNotEmpty) {
-        for (final track in legacy.reversed) {
-          items = await widget.libraryService.add(track);
-        }
-      }
-    }
+  @override
+  void dispose() {
+    widget.libraryService.removeListener(_onLibraryChanged);
+    super.dispose();
+  }
+
+  void _onLibraryChanged() {
     if (mounted) {
-      setState(() => _library = items);
+      setState(() => _library = widget.libraryService.items);
     }
   }
 
@@ -95,14 +94,8 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
     );
   }
 
-  Future<void> _handleTrackDownloaded(DownloadedTrack track) async {
-    final updated = await widget.libraryService.add(track);
-    if (mounted) setState(() => _library = updated);
-  }
-
   Future<void> _handleDeleteTrack(String id) async {
-    final updated = await widget.libraryService.removeById(id);
-    if (mounted) setState(() => _library = updated);
+    await widget.libraryService.removeById(id);
   }
 
   @override
@@ -112,9 +105,6 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
 
     return CupertinoTabScaffold(
       tabBar: CupertinoTabBar(
-        onTap: (index) {
-          if (index == 1) _loadPersistedLibrary();
-        },
         backgroundColor: barTint,
         border: Border(
           top: BorderSide(
@@ -150,14 +140,13 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
               ytDlpService: widget.ytDlpService,
               storageService: widget.storageService,
               libraryService: widget.libraryService,
-              onDownloaded: _handleTrackDownloaded,
             );
             break;
           case 1:
             child = LibraryScreen(
               tracks: _library,
               onDelete: _handleDeleteTrack,
-              onRefresh: _loadPersistedLibrary,
+              onRefresh: widget.libraryService.load,
             );
             break;
           default:
@@ -168,7 +157,6 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
               onClearHistory: () async {
                 await widget.libraryService.clearAll();
                 await widget.historyService.clearAll();
-                if (mounted) setState(() => _library = const []);
               },
             );
         }
