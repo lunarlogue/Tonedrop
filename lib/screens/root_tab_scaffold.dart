@@ -112,6 +112,9 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
 
     return CupertinoTabScaffold(
       tabBar: CupertinoTabBar(
+        onTap: (index) {
+          if (index == 1) _loadPersistedLibrary();
+        },
         backgroundColor: barTint,
         border: Border(
           top: BorderSide(
@@ -154,6 +157,7 @@ class _RootTabScaffoldState extends State<RootTabScaffold> {
             child = LibraryScreen(
               tracks: _library,
               onDelete: _handleDeleteTrack,
+              onRefresh: _loadPersistedLibrary,
             );
             break;
           default:

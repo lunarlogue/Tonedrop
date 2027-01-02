@@ -9,16 +9,20 @@ class LibraryScreen extends StatelessWidget {
     super.key,
     required this.tracks,
     required this.onDelete,
+    required this.onRefresh,
   });
 
   final List<DownloadedTrack> tracks;
   final ValueChanged<String> onDelete;
+  final Future<void> Function() onRefresh;
 
   @override
   Widget build(BuildContext context) {
     return CupertinoPageScaffold(
       child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
+          CupertinoSliverRefreshControl(onRefresh: onRefresh),
           const CupertinoSliverNavigationBar(
             largeTitle: Text('Library'),
           ),
